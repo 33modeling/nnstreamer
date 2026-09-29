@@ -26,6 +26,11 @@ using ::testing::SetArgPointee;
 using ::testing::SetErrnoAndReturn;
 
 const uint64_t NTPUTIL_TIMESTAMP_DELTA = 2208988800ULL;
+const ssize_t NTP_PACKET_SIZE = 48;
+const int64_t NTP_RETRY_HOLD_OFF_USEC = 10 * 1000000;
+
+/** The clock the retry hold-off of ntp util reads in this test */
+static int64_t fake_monotonic_us = 0;
 
 /**
  * @brief Interface for NTP util mock class
@@ -107,6 +112,15 @@ _convert_to_host_byte_order (uint32_t netlong)
   return mockInstance->_convert_to_host_byte_order (netlong);
 }
 
+/**
+ * @brief Fake clock for _get_monotonic_time_us.
+ */
+int64_t
+_get_monotonic_time_us (void)
+{
+  return fake_monotonic_us;
+}
+
 
 /**
  * @brief  ntp util testing base class
@@ -120,6 +134,9 @@ class ntpUtilMockTest : public ::testing::Test
    */
   void SetUp () override
   {
+    /* Let any retry hold-off left by an earlier test expire */
+    fake_monotonic_us += 3600LL * 1000000LL;
+
     host.h_name = g_strdup ("github.com");
     host.h_aliases = g_new0 (gchar *, 1);
     host.h_aliases[0] = g_strdup ("www.github.com");
@@ -154,8 +171,8 @@ TEST_F (ntpUtilMockTest, getEpochNormal_p)
 
   EXPECT_CALL (*mockInstance, gethostbyname (_)).Times (1).WillOnce (Return ((struct hostent *) &host));
   EXPECT_CALL (*mockInstance, connect (_, _, _)).Times (1).WillOnce (Return (0));
-  EXPECT_CALL (*mockInstance, write (_, _, _)).Times (1).WillOnce (Return (0));
-  EXPECT_CALL (*mockInstance, read (_, _, _)).Times (1).WillOnce (Return (0));
+  EXPECT_CALL (*mockInstance, write (_, _, _)).Times (1).WillOnce (Return (NTP_PACKET_SIZE));
+  EXPECT_CALL (*mockInstance, read (_, _, _)).Times (1).WillOnce (Return (NTP_PACKET_SIZE));
   EXPECT_CALL (*mockInstance, _convert_to_host_byte_order (_))
       .Times (2)
       .WillOnce (Return (NTPUTIL_TIMESTAMP_DELTA + 1ULL))
@@ -257,8 +274,8 @@ TEST_F (ntpUtilMockTest, getEpochInvalidTimestamp)
 
   EXPECT_CALL (*mockInstance, gethostbyname (_)).Times (1).WillOnce (Return ((struct hostent *) &host));
   EXPECT_CALL (*mockInstance, connect (_, _, _)).Times (1).WillOnce (Return (0));
-  EXPECT_CALL (*mockInstance, write (_, _, _)).Times (1).WillOnce (Return (0));
-  EXPECT_CALL (*mockInstance, read (_, _, _)).Times (1).WillOnce (Return (0));
+  EXPECT_CALL (*mockInstance, write (_, _, _)).Times (1).WillOnce (Return (NTP_PACKET_SIZE));
+  EXPECT_CALL (*mockInstance, read (_, _, _)).Times (1).WillOnce (Return (NTP_PACKET_SIZE));
   EXPECT_CALL (*mockInstance, _convert_to_host_byte_order (_))
       .Times (2)
       .WillOnce (Return (1ULL))
@@ -267,6 +284,273 @@ TEST_F (ntpUtilMockTest, getEpochInvalidTimestamp)
   ret = ntputil_get_epoch (0, nullptr, nullptr);
 
   EXPECT_LT (ret, 0);
+
+  delete mockInstance;
+}
+
+/**
+ * @brief Test for ntp util to refuse a reply shorter than an NTP packet.
+ */
+TEST_F (ntpUtilMockTest, getEpochShortRead_n)
+{
+  int64_t ret;
+
+  mockInstance = new NtpUtilMock ();
+
+  EXPECT_CALL (*mockInstance, gethostbyname (_)).Times (1).WillOnce (Return ((struct hostent *) &host));
+  EXPECT_CALL (*mockInstance, connect (_, _, _)).Times (1).WillOnce (Return (0));
+  EXPECT_CALL (*mockInstance, write (_, _, _)).Times (1).WillOnce (Return (NTP_PACKET_SIZE));
+  EXPECT_CALL (*mockInstance, read (_, _, _)).Times (1).WillOnce (Return (NTP_PACKET_SIZE - 1));
+  EXPECT_CALL (*mockInstance, _convert_to_host_byte_order (_)).Times (0);
+
+  ret = ntputil_get_epoch (0, nullptr, nullptr);
+
+  EXPECT_LT (ret, 0);
+
+  delete mockInstance;
+}
+
+/**
+ * @brief Test for ntp util to report a resolver-internal error as an error.
+ */
+TEST_F (ntpUtilMockTest, getEpochResolverInternalError_n)
+{
+  int64_t ret;
+
+  mockInstance = new NtpUtilMock ();
+
+  EXPECT_CALL (*mockInstance, gethostbyname (_))
+      .Times (1)
+      .WillOnce (DoAll (testing::Assign (&h_errno, NETDB_INTERNAL), Return (nullptr)));
+
+  ret = ntputil_get_epoch (0, nullptr, nullptr);
+  EXPECT_LT (ret, 0);
+
+  delete mockInstance;
+}
+
+/**
+ * @brief Test for ntp util to resolve a healthy server only once.
+ */
+TEST_F (ntpUtilMockTest, getEpochResolvedOnce)
+{
+  const char *hnames[] = { "once" };
+  uint16_t ports[] = { 123U };
+
+  mockInstance = new NtpUtilMock ();
+
+  EXPECT_CALL (*mockInstance, gethostbyname (_)).Times (1).WillOnce (Return ((struct hostent *) &host));
+  EXPECT_CALL (*mockInstance, connect (_, _, _)).Times (2).WillRepeatedly (Return (0));
+  EXPECT_CALL (*mockInstance, write (_, _, _)).Times (2).WillRepeatedly (Return (NTP_PACKET_SIZE));
+  EXPECT_CALL (*mockInstance, read (_, _, _)).Times (2).WillRepeatedly (Return (NTP_PACKET_SIZE));
+  EXPECT_CALL (*mockInstance, _convert_to_host_byte_order (_))
+      .WillRepeatedly (Return (NTPUTIL_TIMESTAMP_DELTA + 1ULL));
+
+  EXPECT_GE (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+  EXPECT_GE (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+
+  delete mockInstance;
+}
+
+/**
+ * @brief Test for ntp util to resolve the server again, without a hold-off, after one query to it failed.
+ */
+TEST_F (ntpUtilMockTest, getEpochResolvedAgainAfterFailure)
+{
+  const char *hnames[] = { "again" };
+  uint16_t ports[] = { 123U };
+
+  mockInstance = new NtpUtilMock ();
+
+  EXPECT_CALL (*mockInstance, gethostbyname (_)).Times (2).WillRepeatedly (Return ((struct hostent *) &host));
+  EXPECT_CALL (*mockInstance, connect (_, _, _)).Times (3).WillRepeatedly (Return (0));
+  EXPECT_CALL (*mockInstance, write (_, _, _)).Times (3).WillRepeatedly (Return (NTP_PACKET_SIZE));
+  EXPECT_CALL (*mockInstance, read (_, _, _))
+      .Times (3)
+      .WillOnce (Return (NTP_PACKET_SIZE))
+      .WillOnce (SetErrnoAndReturn (EAGAIN, -1))
+      .WillOnce (Return (NTP_PACKET_SIZE));
+  EXPECT_CALL (*mockInstance, _convert_to_host_byte_order (_))
+      .WillRepeatedly (Return (NTPUTIL_TIMESTAMP_DELTA + 1ULL));
+
+  EXPECT_GE (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+  EXPECT_GE (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+
+  delete mockInstance;
+}
+
+/**
+ * @brief Test for ntp util to resolve again when the server list changes.
+ */
+TEST_F (ntpUtilMockTest, getEpochResolvedForNewServers)
+{
+  const char *hnames1[] = { "first" };
+  const char *hnames2[] = { "second" };
+  uint16_t ports[] = { 123U };
+
+  mockInstance = new NtpUtilMock ();
+
+  EXPECT_CALL (*mockInstance, gethostbyname (_)).Times (2).WillRepeatedly (Return ((struct hostent *) &host));
+  EXPECT_CALL (*mockInstance, connect (_, _, _)).Times (2).WillRepeatedly (Return (0));
+  EXPECT_CALL (*mockInstance, write (_, _, _)).Times (2).WillRepeatedly (Return (NTP_PACKET_SIZE));
+  EXPECT_CALL (*mockInstance, read (_, _, _)).Times (2).WillRepeatedly (Return (NTP_PACKET_SIZE));
+  EXPECT_CALL (*mockInstance, _convert_to_host_byte_order (_))
+      .WillRepeatedly (Return (NTPUTIL_TIMESTAMP_DELTA + 1ULL));
+
+  EXPECT_GE (ntputil_get_epoch (1, (char **) hnames1, ports), 0);
+  EXPECT_GE (ntputil_get_epoch (1, (char **) hnames2, ports), 0);
+
+  delete mockInstance;
+}
+
+/**
+ * @brief Test for ntp util not to query hosts again right after they failed three times in a row.
+ */
+TEST_F (ntpUtilMockTest, getEpochHeldOffAfterFailures_n)
+{
+  const char *hnames[] = { "held" };
+  uint16_t ports[] = { 123U };
+
+  mockInstance = new NtpUtilMock ();
+
+  EXPECT_CALL (*mockInstance, gethostbyname (_)).Times (4).WillRepeatedly (Return ((struct hostent *) &host));
+  EXPECT_CALL (*mockInstance, connect (_, _, _)).Times (4).WillRepeatedly (Return (0));
+  EXPECT_CALL (*mockInstance, write (_, _, _)).Times (4).WillRepeatedly (Return (NTP_PACKET_SIZE));
+  EXPECT_CALL (*mockInstance, read (_, _, _))
+      .Times (4)
+      .WillOnce (SetErrnoAndReturn (EAGAIN, -1))
+      .WillOnce (SetErrnoAndReturn (EAGAIN, -1))
+      .WillOnce (SetErrnoAndReturn (EAGAIN, -1))
+      .WillOnce (Return (NTP_PACKET_SIZE));
+  EXPECT_CALL (*mockInstance, _convert_to_host_byte_order (_))
+      .WillRepeatedly (Return (NTPUTIL_TIMESTAMP_DELTA + 1ULL));
+
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+
+  fake_monotonic_us += NTP_RETRY_HOLD_OFF_USEC - 1;
+  EXPECT_EQ (ntputil_get_epoch (1, (char **) hnames, ports), -EAGAIN);
+
+  fake_monotonic_us += 1;
+  EXPECT_GE (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+
+  delete mockInstance;
+}
+
+/**
+ * @brief Test for ntp util to hold hosts off again when the first query after a hold-off fails.
+ */
+TEST_F (ntpUtilMockTest, getEpochHeldOffAgainAfterRetryFails_n)
+{
+  const char *hnames[] = { "still-down" };
+  uint16_t ports[] = { 123U };
+
+  mockInstance = new NtpUtilMock ();
+
+  EXPECT_CALL (*mockInstance, gethostbyname (_)).Times (4).WillRepeatedly (Return ((struct hostent *) &host));
+  EXPECT_CALL (*mockInstance, connect (_, _, _)).Times (4).WillRepeatedly (Return (0));
+  EXPECT_CALL (*mockInstance, write (_, _, _)).Times (4).WillRepeatedly (Return (NTP_PACKET_SIZE));
+  EXPECT_CALL (*mockInstance, read (_, _, _)).Times (4).WillRepeatedly (SetErrnoAndReturn (EAGAIN, -1));
+
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+
+  fake_monotonic_us += NTP_RETRY_HOLD_OFF_USEC;
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+  EXPECT_EQ (ntputil_get_epoch (1, (char **) hnames, ports), -EAGAIN);
+
+  delete mockInstance;
+}
+
+/**
+ * @brief Test for ntp util to keep querying hosts whose failures are not in a row.
+ */
+TEST_F (ntpUtilMockTest, getEpochFailureCountResetOnSuccess)
+{
+  const char *hnames[] = { "flaky" };
+  uint16_t ports[] = { 123U };
+
+  mockInstance = new NtpUtilMock ();
+
+  EXPECT_CALL (*mockInstance, gethostbyname (_)).Times (5).WillRepeatedly (Return ((struct hostent *) &host));
+  EXPECT_CALL (*mockInstance, connect (_, _, _)).Times (6).WillRepeatedly (Return (0));
+  EXPECT_CALL (*mockInstance, write (_, _, _)).Times (6).WillRepeatedly (Return (NTP_PACKET_SIZE));
+  EXPECT_CALL (*mockInstance, read (_, _, _))
+      .Times (6)
+      .WillOnce (SetErrnoAndReturn (EAGAIN, -1))
+      .WillOnce (SetErrnoAndReturn (EAGAIN, -1))
+      .WillOnce (Return (NTP_PACKET_SIZE))
+      .WillOnce (SetErrnoAndReturn (EAGAIN, -1))
+      .WillOnce (SetErrnoAndReturn (EAGAIN, -1))
+      .WillOnce (Return (NTP_PACKET_SIZE));
+  EXPECT_CALL (*mockInstance, _convert_to_host_byte_order (_))
+      .WillRepeatedly (Return (NTPUTIL_TIMESTAMP_DELTA + 1ULL));
+
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+  EXPECT_GE (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+  EXPECT_GE (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+
+  delete mockInstance;
+}
+
+/**
+ * @brief Test for ntp util not to resolve hosts again right after they failed to resolve three times.
+ */
+TEST_F (ntpUtilMockTest, getEpochHeldOffAfterResolveFailures_n)
+{
+  const char *hnames[] = { "unresolvable" };
+  uint16_t ports[] = { 123U };
+
+  mockInstance = new NtpUtilMock ();
+
+  /* the host and the default pool, three times */
+  EXPECT_CALL (*mockInstance, gethostbyname (_))
+      .Times (6)
+      .WillRepeatedly (
+          DoAll (testing::Assign (&h_errno, HOST_NOT_FOUND), Return (nullptr)));
+
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames, ports), 0);
+  EXPECT_EQ (ntputil_get_epoch (1, (char **) hnames, ports), -EAGAIN);
+
+  delete mockInstance;
+}
+
+/**
+ * @brief Test for ntp util to query a new server list at once while the previous one is held off.
+ */
+TEST_F (ntpUtilMockTest, getEpochNewServersNotHeldOff)
+{
+  const char *hnames1[] = { "failing" };
+  const char *hnames2[] = { "replacement" };
+  uint16_t ports[] = { 123U };
+
+  mockInstance = new NtpUtilMock ();
+
+  EXPECT_CALL (*mockInstance, gethostbyname (_)).Times (4).WillRepeatedly (Return ((struct hostent *) &host));
+  EXPECT_CALL (*mockInstance, connect (_, _, _)).Times (4).WillRepeatedly (Return (0));
+  EXPECT_CALL (*mockInstance, write (_, _, _)).Times (4).WillRepeatedly (Return (NTP_PACKET_SIZE));
+  EXPECT_CALL (*mockInstance, read (_, _, _))
+      .Times (4)
+      .WillOnce (SetErrnoAndReturn (EAGAIN, -1))
+      .WillOnce (SetErrnoAndReturn (EAGAIN, -1))
+      .WillOnce (SetErrnoAndReturn (EAGAIN, -1))
+      .WillOnce (Return (NTP_PACKET_SIZE));
+  EXPECT_CALL (*mockInstance, _convert_to_host_byte_order (_))
+      .WillRepeatedly (Return (NTPUTIL_TIMESTAMP_DELTA + 1ULL));
+
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames1, ports), 0);
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames1, ports), 0);
+  EXPECT_LT (ntputil_get_epoch (1, (char **) hnames1, ports), 0);
+  EXPECT_EQ (ntputil_get_epoch (1, (char **) hnames1, ports), -EAGAIN);
+  EXPECT_GE (ntputil_get_epoch (1, (char **) hnames2, ports), 0);
 
   delete mockInstance;
 }
