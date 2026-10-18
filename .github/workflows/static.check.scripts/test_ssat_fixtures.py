@@ -82,6 +82,24 @@ class FixtureChecks(unittest.TestCase):
         self.assertFalse(sentinel.exists())
         self.assertEqual(errors, [])
 
+    def test_nested_suite_fixture_p(self):
+        self.inspect("# Suite without model fixtures.\n")
+        self.suite = self.root / "tests/nnstreamer_edge/edge"
+        self.suite.mkdir(parents=True)
+        checked, suites, errors = self.inspect(
+            'MODEL="../../test_models/models/model.onnx"\n')
+        self.assertEqual((checked, suites, errors), (1, 2, []))
+
+    def test_nested_suite_missing_fixture_n(self):
+        self.inspect("# Suite without model fixtures.\n")
+        self.suite = self.root / "tests/nnstreamer_edge/query"
+        self.suite.mkdir(parents=True)
+        _, _, errors = self.inspect(
+            'MODEL="../../test_models/models/absent.onnx"\n')
+        self.assertEqual(len(errors), 1)
+        self.assertIn("tests/nnstreamer_edge/query/runTest.sh:1:", errors[0])
+        self.assertIn("fixture does not exist", errors[0])
+
     def test_missing_model_before_backend_probe_n(self):
         _, _, errors = self.inspect(
             'if [ ! -f backend.so ]; then exit; fi\n'

@@ -159,7 +159,7 @@ def check_script(script, fixture_root):
 def check(root):
     """Inspect every suite independently of its optional backend probes."""
     fixture_root = (root / "tests/test_models").resolve()
-    scripts = sorted((root / "tests").glob("*/runTest.sh"))
+    scripts = sorted((root / "tests").rglob("runTest.sh"))
     if not scripts or not fixture_root.is_dir():
         raise ValueError("run from a source tree with tests/test_models and SSAT suites")
     checked, errors = 0, []
