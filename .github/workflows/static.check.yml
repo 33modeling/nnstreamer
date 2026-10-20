@@ -163,6 +163,7 @@ jobs:
         run: |
           checker=.github/workflows/static.check.scripts/ssat_fixtures.py
           if [ -f "$checker" ]; then
+            python3 -B .github/workflows/static.check.scripts/test_ssat_fixtures.py
             python3 "$checker"
           elif git show --pretty="format:" --name-only --no-renames --diff-filter=D ${{ github.event.pull_request.head.sha }} -${{ github.event.pull_request.commits }} | grep -qxF "$checker"; then
             echo "::error::This PR removes $checker; restore it or update this workflow step."

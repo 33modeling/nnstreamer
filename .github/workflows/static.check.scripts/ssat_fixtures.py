@@ -117,7 +117,7 @@ def check_script(script, fixture_root):
             continue
         referenced = [m[1] or m[2] for m in VARIABLE.finditer(raw)]
         is_fixture = "test_models" in words[0] or (
-            words[0].startswith("$") and any(
+            re.match(r"^(?:[^\s$`|&;=<>]+/)*\$", words[0]) and any(
                 var in fixture_bindings for var in referenced))
         try:
             values = fixture_values(raw, bindings, note)

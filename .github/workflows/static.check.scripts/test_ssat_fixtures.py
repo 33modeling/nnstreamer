@@ -47,6 +47,23 @@ class FixtureChecks(unittest.TestCase):
             'MODEL="../test_models/models/absent.onnx"\n')
         self.assertEqual((checked, errors), (1, []))
 
+    def test_prefixed_fixture_alias_p(self):
+        for prefix in ("./", "././", "../optional_backend/"):
+            with self.subTest(prefix=prefix):
+                checked, _, errors = self.inspect(
+                    'BASE="../test_models/models"\n'
+                    'MODEL="' + prefix + '${BASE}/model.onnx"\n')
+                self.assertEqual((checked, errors), (2, []))
+
+    def test_missing_prefixed_fixture_alias_n(self):
+        for prefix in ("./", "././", "../optional_backend/"):
+            with self.subTest(prefix=prefix):
+                _, _, errors = self.inspect(
+                    'BASE="../test_models/models"\n'
+                    'MODEL="' + prefix + '${BASE}/absent.onnx"\n')
+                self.assertEqual(len(errors), 1)
+                self.assertIn("fixture does not exist", errors[0])
+
     def test_command_environment_and_pipeline_are_not_paths_p(self):
         checked, _, errors = self.inspect(
             'MODEL="../test_models/models/model.onnx"\n'
