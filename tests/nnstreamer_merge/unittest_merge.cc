@@ -588,6 +588,7 @@ TEST_F (TensorMergeNotation, timestampsFollowLaterInput)
     { 10 * GST_MSECOND, 12 * GST_MSECOND },
     { 24 * GST_MSECOND, 22 * GST_MSECOND },
   };
+  const GstClockTime duration[2] = { GST_MSECOND, 2 * GST_MSECOND };
 
   ASSERT_TRUE (start ("appsink name=out sync=false async=false wait-on-eos=false"));
   g_autoptr (GstElement) sink = gst_bin_get_by_name (GST_BIN (pipeline), "out");
@@ -602,7 +603,7 @@ TEST_F (TensorMergeNotation, timestampsFollowLaterInput)
       gst_buffer_memset (in, 0, value, MERGE_RANK3_SIZE);
       GST_BUFFER_PTS (in) = pts[frame][pad];
       GST_BUFFER_DTS (in) = pts[frame][pad] - GST_MSECOND;
-      GST_BUFFER_DURATION (in) = (pad + 1) * GST_MSECOND;
+      GST_BUFFER_DURATION (in) = duration[pad];
 
       for (guint offset = 0; offset < sizeof (expected); offset += 6)
         memset (expected + offset + pad * 3, value, 3);
@@ -621,7 +622,7 @@ TEST_F (TensorMergeNotation, timestampsFollowLaterInput)
     const guint later = frame == 0 ? 1 : 0;
     EXPECT_EQ (GST_BUFFER_PTS (out), pts[frame][later]);
     EXPECT_EQ (GST_BUFFER_DTS (out), pts[frame][later] - GST_MSECOND);
-    EXPECT_EQ (GST_BUFFER_DURATION (out), (later + 1) * GST_MSECOND);
+    EXPECT_EQ (GST_BUFFER_DURATION (out), duration[later]);
     ASSERT_EQ (gst_buffer_get_size (out), sizeof (expected));
     EXPECT_EQ (gst_buffer_memcmp (out, 0, expected, sizeof (expected)), 0);
   }
