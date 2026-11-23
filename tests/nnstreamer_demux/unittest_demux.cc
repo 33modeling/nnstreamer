@@ -9,9 +9,9 @@
 
 #include <gtest/gtest.h>
 #include <glib.h>
-#include <gst/gst.h>
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
+#include <gst/gst.h>
 #include <tensor_common.h>
 #include <unittest_util.h>
 #include "../gst/nnstreamer/elements/gsttensor_demux.h"
@@ -270,7 +270,8 @@ TEST (tensorDemuxExtraTensors, selectsPackedTensorData)
   description = g_strdup_printf (
       "appsrc name=input format=time ! tensor_demux name=demux tensorpick=%u,%u:0 "
       "demux.src_0 ! appsink name=single async=false sync=false "
-      "demux.src_1 ! appsink name=group async=false sync=false", extra, last);
+      "demux.src_1 ! appsink name=group async=false sync=false",
+      extra, last);
   pipeline = gst_parse_launch_full (description, NULL, GST_PARSE_FLAG_FATAL_ERRORS, NULL);
   g_free (description);
   ASSERT_NE (pipeline, nullptr);
@@ -295,7 +296,8 @@ TEST (tensorDemuxExtraTensors, selectsPackedTensorData)
     if (!sample)
       continue;
 
-    const GstStructure *structure = gst_caps_get_structure (gst_sample_get_caps (sample), 0);
+    const GstStructure *structure
+        = gst_caps_get_structure (gst_sample_get_caps (sample), 0);
     gint num_tensors = 0;
     EXPECT_STREQ (gst_structure_get_name (structure), "other/tensors");
     EXPECT_TRUE (gst_structure_get_int (structure, "num_tensors", &num_tensors));
