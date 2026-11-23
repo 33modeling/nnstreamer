@@ -98,8 +98,8 @@
 #define RGBA_CHANNEL    (4)
 #define MAX_RGB         (255)
 
-static void init_is (void) __attribute__ ((constructor));
-static void fini_is (void) __attribute__ ((destructor));
+void init_is (void) __attribute__ ((constructor));
+void fini_is (void) __attribute__ ((destructor));
 
 static const float DETECTION_THRESHOLD = 0.5f;
 
@@ -689,7 +689,7 @@ static GstTensorDecoderDef imageSegment = {
 };
 
 /** @brief Initialize this object for tensordec-plugin */
-static void
+void
 init_is (void)
 {
   nnstreamer_decoder_probe (&imageSegment);
@@ -702,7 +702,7 @@ init_is (void)
 }
 
 /** @brief Destruct this object for tensordec-plugin */
-static void
+void
 fini_is (void)
 {
   nnstreamer_decoder_exit (imageSegment.modename);

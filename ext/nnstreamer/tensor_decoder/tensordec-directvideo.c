@@ -34,8 +34,8 @@
 #include <nnstreamer_util.h>
 #include "tensordecutil.h"
 
-static void init_dv (void) __attribute__ ((constructor));
-static void fini_dv (void) __attribute__ ((destructor));
+void init_dv (void) __attribute__ ((constructor));
+void fini_dv (void) __attribute__ ((destructor));
 
 #define DECODER_DV_FORMATS "{ GRAY8, RGB, BGR, RGBx, BGRx, xRGB, xBGR, RGBA, BGRA, ARGB, ABGR, GRAY16_BE, GRAY16_LE }"
 
@@ -417,7 +417,7 @@ static GstTensorDecoderDef directVideo = {
 };
 
 /** @brief Initialize this object for tensordec-plugin */
-static void
+void
 init_dv (void)
 {
   nnstreamer_decoder_probe (&directVideo);
@@ -428,7 +428,7 @@ init_dv (void)
 }
 
 /** @brief Destruct this object for tensordec-plugin */
-static void
+void
 fini_dv (void)
 {
   nnstreamer_decoder_exit (directVideo.modename);

@@ -111,8 +111,8 @@
 #include <nnstreamer_util.h>
 #include "tensordecutil.h"
 
-static void init_pose (void) __attribute__ ((constructor));
-static void fini_pose (void) __attribute__ ((destructor));
+void init_pose (void) __attribute__ ((constructor));
+void fini_pose (void) __attribute__ ((destructor));
 
 /* font.c */
 extern uint8_t rasters[][13];
@@ -895,7 +895,7 @@ static GstTensorDecoderDef poseEstimation = {
 };
 
 /** @brief Initialize this object for tensordec-plugin */
-static void
+void
 init_pose (void)
 {
   nnstreamer_decoder_probe (&poseEstimation);
@@ -912,7 +912,7 @@ init_pose (void)
 }
 
 /** @brief Destruct this object for tensordec-plugin */
-static void
+void
 fini_pose (void)
 {
   nnstreamer_decoder_exit (poseEstimation.modename);
