@@ -37,8 +37,8 @@
 #include <nnstreamer_util.h>
 #include "tensordecutil.h"
 
-void init_il (void) __attribute__ ((constructor));
-void fini_il (void) __attribute__ ((destructor));
+static void init_il (void) __attribute__ ((constructor));
+static void fini_il (void) __attribute__ ((destructor));
 
 #define DECODER_IL_TEXT_CAPS_STR \
     "text/x-raw, format = (string) utf8"
@@ -262,7 +262,7 @@ static GstTensorDecoderDef imageLabeling = {
 };
 
 /** @brief Initialize this object for tensordec-plugin */
-void
+static void
 init_il (void)
 {
   nnstreamer_decoder_probe (&imageLabeling);
@@ -272,7 +272,7 @@ init_il (void)
 }
 
 /** @brief Destruct this object for tensordec-plugin */
-void
+static void
 fini_il (void)
 {
   nnstreamer_decoder_exit (imageLabeling.modename);
