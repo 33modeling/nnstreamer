@@ -13,6 +13,10 @@ env:
 jobs:
   build:
     name: Build with meson and test with Valgrind in Ubuntu
+    needs: python-converter-ssat
+    # A skipped required check does not block merges. Run the result guard
+    # even when the converter job does not succeed.
+    if: ${{ always() }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -20,6 +24,11 @@ jobs:
         os: [ ubuntu-22.04, ubuntu-22.04-arm ]
 
     steps:
+    - name: Require Python converter FlexBuffers results
+      if: ${{ needs.python-converter-ssat.result != 'success' }}
+      run: |
+        echo "::error::The Python converter FlexBuffers check did not succeed."
+        exit 1
     - uses: actions/checkout@v4
       with:
         fetch-depth: 0
