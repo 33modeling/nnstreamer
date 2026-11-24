@@ -65,8 +65,14 @@
 #include "../extra/nnstreamer_flatbuf.h"
 #include "tensordecutil.h"
 
+#ifdef __ANDROID__
+/* The Android ML API calls these hooks by name when FlatBuffers is enabled. */
+extern "C" void init_flxd (void) __attribute__ ((constructor));
+extern "C" void fini_flxd (void) __attribute__ ((destructor));
+#else
 static void init_flxd (void) __attribute__ ((constructor));
 static void fini_flxd (void) __attribute__ ((destructor));
+#endif
 
 /** @brief tensordec-plugin's GstTensorDecoderDef callback */
 static int
@@ -233,14 +239,14 @@ static GstTensorDecoderDef flexBuf = { .modename = decoder_subplugin_flexbuf,
   .getTransformSize = NULL };
 
 /** @brief Initialize this object for tensordec-plugin */
-static void
+void
 init_flxd (void)
 {
   nnstreamer_decoder_probe (&flexBuf);
 }
 
 /** @brief Destruct this object for tensordec-plugin */
-static void
+void
 fini_flxd (void)
 {
   nnstreamer_decoder_exit (flexBuf.modename);

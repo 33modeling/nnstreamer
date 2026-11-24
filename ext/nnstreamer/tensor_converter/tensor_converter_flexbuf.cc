@@ -65,8 +65,14 @@
 #include "../extra/nnstreamer_flatbuf.h"
 #include "tensor_converter_util.h"
 
+#ifdef __ANDROID__
+/* The Android ML API calls these hooks by name when FlatBuffers is enabled. */
+extern "C" void init_flxc (void) __attribute__ ((constructor));
+extern "C" void fini_flxc (void) __attribute__ ((destructor));
+#else
 static void init_flxc (void) __attribute__ ((constructor));
 static void fini_flxc (void) __attribute__ ((destructor));
+#endif
 
 /** @brief tensor converter plugin's NNStreamerExternalConverter callback */
 static GstCaps *
@@ -185,14 +191,14 @@ static NNStreamerExternalConverter flexBuf = { .name = converter_subplugin_flexb
   .close = NULL };
 
 /** @brief Initialize this object for tensor converter sub-plugin */
-static void
+void
 init_flxc (void)
 {
   registerExternalConverter (&flexBuf);
 }
 
 /** @brief Destruct this object for tensor converter sub-plugin */
-static void
+void
 fini_flxc (void)
 {
   unregisterExternalConverter (flexBuf.name);
