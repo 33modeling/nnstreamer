@@ -323,6 +323,57 @@ TEST_F (NNSRateTest, setPropertyInvalidFramerate_n)
 }
 
 /**
+ * @brief Reject a null framerate without triggering GLib assertions.
+ */
+TEST_F (NNSRateTest, setPropertyNullFramerate_n)
+{
+  g_autofree gchar *framerate = nullptr;
+  guint glib_criticals = 0;
+
+  ASSERT_TRUE (setupPipeline ());
+  GstElement *rate = getRateElem ();
+  ASSERT_NE (rate, nullptr);
+  g_object_set (rate, "framerate", "15/2", NULL);
+
+  guint handler = g_log_set_handler (
+      "GLib", G_LOG_LEVEL_CRITICAL,
+      [] (const gchar *, GLogLevelFlags, const gchar *, gpointer data) {
+        ++*static_cast<guint *> (data);
+      },
+      &glib_criticals);
+  g_object_set (rate, "framerate", static_cast<const gchar *> (nullptr), NULL);
+  g_log_remove_handler ("GLib", handler);
+
+  EXPECT_EQ (glib_criticals, 0U);
+  g_object_get (rate, "framerate", &framerate, NULL);
+  EXPECT_STREQ (framerate, "15/2");
+}
+
+/**
+ * @brief Keep the last framerate after malformed values and accept later updates.
+ */
+TEST_F (NNSRateTest, setPropertyFramerateAfterMalformedValues_n)
+{
+  ASSERT_TRUE (setupPipeline ());
+  GstElement *rate = getRateElem ();
+  ASSERT_NE (rate, nullptr);
+  g_object_set (rate, "framerate", "15/2", NULL);
+
+  const gchar *invalid[] = { "", " ", "30/1/", "30/1/2/3" };
+  for (const gchar *value : invalid) {
+    g_autofree gchar *framerate = nullptr;
+    g_object_set (rate, "framerate", value, NULL);
+    g_object_get (rate, "framerate", &framerate, NULL);
+    EXPECT_STREQ (framerate, "15/2") << value;
+  }
+
+  g_autofree gchar *framerate = nullptr;
+  g_object_set (rate, "framerate", "30000/1001", NULL);
+  g_object_get (rate, "framerate", &framerate, NULL);
+  EXPECT_STREQ (framerate, "30000/1001");
+}
+
+/**
  * @brief Test tensor_rate accepts a valid framerate when errno is left at ERANGE
  */
 TEST_F (NNSRateTest, setPropertyStaleErrno)

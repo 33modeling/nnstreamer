@@ -364,11 +364,12 @@ gst_tensor_rate_set_property (GObject * object, guint prop_id,
     case PROP_FRAMERATE:
     {
       const gchar *str = g_value_get_string (value);
-      gchar **strv = g_strsplit (str, "/", -1);
+      /* A third token is enough to detect extra separators. */
+      gchar **strv = str ? g_strsplit (str, "/", 3) : NULL;
       guint64 rate_n, rate_d;
       GError *error = NULL;
 
-      if (g_strv_length (strv) != 2) {
+      if (!strv || g_strv_length (strv) != 2) {
         ml_loge ("Please specify a proper 'framerate' property");
         goto done;
       }
