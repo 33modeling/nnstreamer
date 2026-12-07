@@ -19,6 +19,9 @@ sys.path.append(os.path.dirname(os.path.abspath(os.path.dirname(__file__))))
 from test_utils import read_file
 
 
+##
+# @brief Compare float values within tolerance; NaN never matches.
+#
 def compare_float(a, b):
     expected = float(a)
     actual = float(b)
