@@ -18,14 +18,8 @@
 #include <nnstreamer_util.h>
 #include "nnstreamer_python3_helper.h"
 
-#ifdef __cplusplus
-extern "C" {
-#endif /* __cplusplus */
-void init_converter_py (void) __attribute__ ((constructor));
-void fini_converter_py (void) __attribute__ ((destructor));
-#ifdef __cplusplus
-}
-#endif /* __cplusplus */
+static void init_converter_py (void) __attribute__ ((constructor));
+static void fini_converter_py (void) __attribute__ ((destructor));
 
 /**
  * @brief	Python embedding core structure
@@ -394,11 +388,8 @@ static NNStreamerExternalConverter Python = {
   .close = py_close,
 };
 
-#ifdef __cplusplus
-extern "C" {
-#endif /* __cplusplus */
 /** @brief Initialize this object for tensor converter sub-plugin */
-void
+static void
 init_converter_py (void)
 {
   /** Python should be initialized and finalized only once */
@@ -407,7 +398,7 @@ init_converter_py (void)
 }
 
 /** @brief Destruct this object for tensor converter sub-plugin */
-void
+static void
 fini_converter_py (void)
 {
   nnstreamer_python_status_check ();
@@ -425,6 +416,3 @@ fini_converter_py (void)
     Py_Finalize ();
 #endif
 }
-#ifdef __cplusplus
-}
-#endif /* __cplusplus */
