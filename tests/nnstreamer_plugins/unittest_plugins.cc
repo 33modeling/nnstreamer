@@ -1168,6 +1168,68 @@ TEST (testTensorTransform, standProperties5_n)
 }
 
 /**
+ * @brief Check dc-average in the actual element, including output type conversion.
+ */
+template <typename T, typename U, size_t N>
+static void
+check_dc_average (const gchar *caps, const gchar *option, const T (&samples)[N],
+    const U (&expected)[N])
+{
+  GstHarness *h = gst_harness_new ("tensor_transform");
+  ASSERT_NE (h, nullptr);
+  g_object_set (h->element, "mode", GTT_STAND, "option", option, NULL);
+  gst_harness_set_src_caps_str (h, caps);
+  GstBuffer *input = gst_harness_create_buffer (h, sizeof (samples));
+  gst_buffer_fill (input, 0, samples, sizeof (samples));
+  ASSERT_EQ (gst_harness_push (h, input), GST_FLOW_OK);
+  GstBuffer *output = gst_harness_try_pull (h);
+  ASSERT_NE (output, nullptr);
+  U actual[N];
+  ASSERT_EQ (gst_buffer_get_size (output), sizeof (actual));
+  ASSERT_EQ (gst_buffer_extract (output, 0, actual, sizeof (actual)), sizeof (actual));
+  for (size_t i = 0; i < N; ++i)
+    EXPECT_DOUBLE_EQ (actual[i], expected[i]) << i;
+  gst_buffer_unref (output);
+  gst_harness_teardown (h);
+}
+
+/**
+ * @brief A common offset must not erase the differences between adjacent samples.
+ */
+TEST (testTensorTransform, standSignedOffset)
+{
+  const gint64 base = G_GINT64_CONSTANT (1) << 53;
+  const gdouble expected[] = { -1, 0, 1 };
+  for (gint64 start : { (gint64) 0, base, -base - 2, G_MININT64, G_MAXINT64 - 2 }) {
+    const gint64 data[] = { start, start + 1, start + 2 };
+    check_dc_average ("other/tensor,type=int64,dimension=(string)3,framerate=0/1",
+        "dc-average:float64", data, expected);
+  }
+}
+
+/**
+ * @brief Channel means can differ by nearly the entire unsigned range.
+ */
+TEST (testTensorTransform, standUnsignedChannels)
+{
+  const guint64 data[] = { G_MAXUINT64, 0, G_MAXUINT64 - 1, 3 };
+  const gfloat expected[] = { 0.5f, -1.5f, -0.5f, 1.5f };
+  check_dc_average ("other/tensor,type=uint64,dimension=(string)2:2,framerate=0/1",
+      "dc-average:float32,per-channel:true", data, expected);
+}
+
+/**
+ * @brief The exact mean is -1/3 even though the endpoints round to opposites.
+ */
+TEST (testTensorTransform, standSignedFullRange)
+{
+  const gint64 data[] = { G_MININT64, 0, G_MAXINT64 };
+  const gdouble expected[] = { (gdouble) G_MININT64, 1.0 / 3, (gdouble) G_MAXINT64 };
+  check_dc_average ("other/tensor,type=int64,dimension=(string)3,framerate=0/1",
+      "dc-average:float64", data, expected);
+}
+
+/**
  * @brief Test set_caps failure when mode/option is never configured (#4103)
  */
 TEST (testTensorTransform, setCapsNotConfigured_n)
@@ -2431,6 +2493,216 @@ TEST (testTensorTransform, paddingChangeFlexibleOutput)
   _check_padded_uint8 (mem, hsize, 4, 3, 2, 3, 1, 2);
   gst_buffer_unref (out_buf);
 
+  gst_harness_teardown (h);
+}
+
+/**
+ * @brief Query the unpadded input from a fixed output, and reject the
+ *        already padded dimension as an input.
+ */
+TEST (testTensorTransform, paddingReverseCaps_n)
+{
+  GstHarness *h = gst_harness_new ("tensor_transform");
+  ASSERT_NE (h, nullptr);
+  g_object_set (h->element, "mode", GTT_PADDING, "option", "left:1,right:2", NULL);
+  gst_harness_set_sink_caps_str (h, "other/tensor,type=uint8,dimension=(string)6:2,framerate=0/1");
+
+  GstCaps *caps = gst_pad_peer_query_caps (h->srcpad, NULL);
+  ASSERT_NE (caps, nullptr);
+  GstCaps *input = gst_caps_from_string ("other/tensor,dimension=(string)3:2");
+  GstCaps *output = gst_caps_from_string ("other/tensor,dimension=(string)6:2");
+  EXPECT_TRUE (gst_caps_can_intersect (caps, input));
+  EXPECT_FALSE (gst_caps_can_intersect (caps, output));
+  gst_caps_unref (input);
+  gst_caps_unref (output);
+  gst_caps_unref (caps);
+  gst_harness_teardown (h);
+}
+
+/**
+ * @brief Discard impossible output sizes without losing the other choices.
+ */
+TEST (testTensorTransform, paddingReverseTooSmall_n)
+{
+  GstHarness *h = gst_harness_new ("tensor_transform");
+  ASSERT_NE (h, nullptr);
+  g_object_set (h->element, "mode", GTT_PADDING, "option", "top:2,bottom:1", NULL);
+  gst_harness_set_sink_caps_str (h,
+      "other/tensor,type=uint8,dimension=(string)4:3,framerate=0/1;"
+      "other/tensor,type=uint8,dimension=(string)4:2,framerate=0/1;"
+      "other/tensor,type=uint8,dimension=(string)4:8,framerate=0/1");
+
+  GstCaps *caps = gst_pad_peer_query_caps (h->srcpad, NULL);
+  ASSERT_NE (caps, nullptr);
+  GstCaps *valid = gst_caps_from_string ("other/tensor,dimension=(string)4:5");
+  GstCaps *invalid = gst_caps_from_string (
+      "other/tensor,dimension=(string)4:3;other/tensor,dimension=(string)4:2");
+  EXPECT_TRUE (gst_caps_can_intersect (caps, valid));
+  EXPECT_FALSE (gst_caps_can_intersect (caps, invalid));
+  gst_caps_unref (valid);
+  gst_caps_unref (invalid);
+  gst_caps_unref (caps);
+  gst_harness_teardown (h);
+}
+
+/**
+ * @brief Reverse NHWC padding on only the selected tensor.
+ */
+TEST (testTensorTransform, paddingReverseApply)
+{
+  GstHarness *h = gst_harness_new ("tensor_transform");
+  ASSERT_NE (h, nullptr);
+  g_object_set (h->element, "mode", GTT_PADDING, "option",
+      "left:1,top:2,front:3,layout:NHWC", "apply", "1", NULL);
+  gst_harness_set_sink_caps_str (h,
+      "other/tensors,format=static,num_tensors=2,"
+      "types=(string)\"uint8,uint8\",dimensions=(string)\"2:3:4,8:8:8\",framerate=0/1");
+
+  GstCaps *caps = gst_pad_peer_query_caps (h->srcpad, NULL);
+  ASSERT_NE (caps, nullptr);
+  GstCaps *input = gst_caps_from_string (
+      "other/tensors,format=static,dimensions=(string)\"2:3:4,5:6:7\"");
+  EXPECT_TRUE (gst_caps_can_intersect (caps, input));
+  gst_caps_unref (input);
+  gst_caps_unref (caps);
+  gst_harness_teardown (h);
+}
+
+/**
+ * @brief Keep both spellings of an axis introduced by front padding.
+ */
+TEST (testTensorTransform, paddingReverseRank2)
+{
+  GstHarness *h = gst_harness_new ("tensor_transform");
+  ASSERT_NE (h, nullptr);
+  g_object_set (h->element, "mode", GTT_PADDING, "option", "front:1", NULL);
+  gst_harness_set_sink_caps_str (
+      h, "other/tensor,type=uint8,dimension=(string)4:3:2,framerate=0/1");
+
+  GstCaps *caps = gst_pad_peer_query_caps (h->srcpad, NULL);
+  ASSERT_NE (caps, nullptr);
+  for (const gchar *shape : { "4:3", "4:3:1", "4:3:1:1" }) {
+    GstCaps *input = gst_caps_new_simple (
+        "other/tensor", "dimension", G_TYPE_STRING, shape, NULL);
+    EXPECT_TRUE (gst_caps_can_intersect (caps, input)) << shape;
+    gst_caps_unref (input);
+  }
+  gst_caps_unref (caps);
+  gst_harness_teardown (h);
+}
+
+/**
+ * @brief A missing height may be one, but never drop a non-unit height.
+ */
+TEST (testTensorTransform, paddingReverseMissingHeight_n)
+{
+  GstHarness *h = gst_harness_new ("tensor_transform");
+  ASSERT_NE (h, nullptr);
+  g_object_set (h->element, "mode", GTT_PADDING, "option", "top:1", NULL);
+  gst_harness_set_sink_caps_str (h,
+      "other/tensor,type=uint8,dimension=(string)6:2,framerate=0/1;"
+      "other/tensor,type=uint8,dimension=(string)7:3,framerate=0/1");
+
+  GstCaps *caps = gst_pad_peer_query_caps (h->srcpad, NULL);
+  ASSERT_NE (caps, nullptr);
+  GstCaps *valid = gst_caps_from_string ("other/tensor,dimension=(string)6");
+  GstCaps *invalid = gst_caps_from_string ("other/tensor,dimension=(string)7");
+  EXPECT_TRUE (gst_caps_can_intersect (caps, valid));
+  EXPECT_FALSE (gst_caps_can_intersect (caps, invalid));
+  gst_caps_unref (valid);
+  gst_caps_unref (invalid);
+  gst_caps_unref (caps);
+  gst_harness_teardown (h);
+}
+
+/**
+ * @brief Do not shorten an unselected tensor alongside the one being padded.
+ */
+TEST (testTensorTransform, paddingReverseSelectedRank_n)
+{
+  GstHarness *h = gst_harness_new ("tensor_transform");
+  ASSERT_NE (h, nullptr);
+  g_object_set (h->element, "mode", GTT_PADDING, "option", "front:1", "apply", "1", NULL);
+  gst_harness_set_sink_caps_str (h,
+      "other/tensors,format=static,num_tensors=2,"
+      "types=(string)\"uint8,uint8\",dimensions=(string)\"5:2:1,6:1:2\",framerate=0/1");
+
+  GstCaps *caps = gst_pad_peer_query_caps (h->srcpad, NULL);
+  ASSERT_NE (caps, nullptr);
+  for (const gchar *shape : { "5:2:1,6:1:1", "5:2:1,6:1", "5:2:1,6" }) {
+    GstCaps *input = gst_caps_new_simple ("other/tensors", "format",
+        G_TYPE_STRING, "static", "dimensions", G_TYPE_STRING, shape, NULL);
+    EXPECT_TRUE (gst_caps_can_intersect (caps, input)) << shape;
+    gst_caps_unref (input);
+  }
+  GstCaps *invalid = gst_caps_from_string (
+      "other/tensors,format=static,dimensions=(string)\"5:2,6\"");
+  EXPECT_FALSE (gst_caps_can_intersect (caps, invalid));
+  gst_caps_unref (invalid);
+  gst_caps_unref (caps);
+  gst_harness_teardown (h);
+}
+
+/**
+ * @brief Each padded tensor may omit a different number of trailing ones.
+ */
+TEST (testTensorTransform, paddingReverseMixedRanks)
+{
+  GstCaps *output = gst_caps_from_string (
+      "other/tensors,format=static,num_tensors=2,types=(string)\"uint8,uint8\","
+      "dimensions=(string)\"4:3:2,6:1:2\",framerate=0/1");
+
+  for (const gchar *shape :
+      { "4:3:1,6:1:1", "4:3:1,6:1", "4:3:1,6", "4:3,6:1:1", "4:3,6:1", "4:3,6" }) {
+    GstElement *pipeline = gst_pipeline_new (NULL);
+    GstElement *src = gst_element_factory_make ("fakesrc", NULL);
+    GstElement *transform = gst_element_factory_make ("tensor_transform", NULL);
+    GstElement *sink = gst_element_factory_make ("fakesink", NULL);
+    gst_bin_add_many (GST_BIN (pipeline), src, transform, sink, NULL);
+    g_object_set (transform, "mode", GTT_PADDING, "option", "front:1", NULL);
+    ASSERT_TRUE (gst_element_link_filtered (transform, sink, output));
+
+    GstCaps *input = gst_caps_copy (output);
+    gst_caps_set_simple (input, "dimensions", G_TYPE_STRING, shape, NULL);
+    GstPad *pad = gst_element_get_static_pad (transform, "sink");
+    GstCaps *caps = gst_pad_query_caps (pad, NULL);
+    EXPECT_TRUE (gst_caps_can_intersect (caps, input)) << shape;
+    EXPECT_TRUE (gst_element_link_filtered (src, transform, input)) << shape;
+    gst_caps_unref (caps);
+    gst_object_unref (pad);
+    gst_caps_unref (input);
+    gst_object_unref (pipeline);
+  }
+  gst_caps_unref (output);
+}
+
+/**
+ * @brief Do not expand 3^6 shape strings. Check the actual shape in set_caps.
+ */
+TEST (testTensorTransform, paddingReverseLargeBatch_n)
+{
+  GstHarness *h = gst_harness_new ("tensor_transform");
+  ASSERT_NE (h, nullptr);
+  g_object_set (h->element, "mode", GTT_PADDING, "option", "front:1", NULL);
+  GstCaps *output = gst_caps_from_string (
+      "other/tensors,format=static,num_tensors=6,framerate=0/1,"
+      "types=(string)\"uint8,uint8,uint8,uint8,uint8,uint8\","
+      "dimensions=(string)\"1:1:2,2:1:2,3:1:2,4:1:2,5:1:2,6:1:2\"");
+  gst_harness_set_sink_caps (h, gst_caps_ref (output));
+  GstCaps *caps = gst_pad_peer_query_caps (h->srcpad, NULL);
+  ASSERT_NE (caps, nullptr);
+  EXPECT_LT (gst_caps_get_size (caps), 10U);
+  GstCaps *input = gst_caps_copy (output);
+  gst_caps_set_simple (input, "dimensions", G_TYPE_STRING, "1,2:1,3:1:1,4,5:1,6", NULL);
+  EXPECT_TRUE (gst_caps_can_intersect (caps, input));
+  GstBaseTransform *trans = GST_BASE_TRANSFORM (h->element);
+  auto klass = GST_BASE_TRANSFORM_GET_CLASS (trans);
+  EXPECT_TRUE (klass->set_caps (trans, input, output));
+  gst_caps_set_simple (input, "dimensions", G_TYPE_STRING, "1,2:1,3:1:1,4,5:1,7", NULL);
+  EXPECT_FALSE (klass->set_caps (trans, input, output));
+  gst_caps_unref (input);
+  gst_caps_unref (caps);
+  gst_caps_unref (output);
   gst_harness_teardown (h);
 }
 
