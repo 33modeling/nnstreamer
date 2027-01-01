@@ -75,9 +75,10 @@ GST_DEBUG_CATEGORY_STATIC (gst_tensor_transform_debug);
     "((([-+]?[0-9]*\\.?[0-9]+([eE][-+]?[0-9]+)?)))$"
 #define REGEX_PADDING_OPTION "^(left|right|top|bottom|front|back):\\d+"\
     "(,(left|right|top|bottom|front|back):\\d+)*(,layout:(NCHW|NHWC))?$"
+/* Each operator ends at a comma or at the end of the option. */
 #define REGEX_ARITH_OPTION "^(typecast:([u]?int(8|16|32|64)|float(16|32|64)),)?"\
     "(per-channel:(false|true@(0*([0-9]|1[0-5]))),)?"\
-    "(((add|mul|div)(:([-+]?[0-9]*\\.?[0-9]+([eE][-+]?[0-9]+)?))+(@[0-9]+)?)(,|))+$"
+    "(((add|mul|div)(:([-+]?[0-9]*\\.?[0-9]+([eE][-+]?[0-9]+)?))+(@[0-9]+)?)(,|$))+$"
 
 #define REGEX_ARITH_OPTION_TYPECAST "(typecast:([u]?int(8|16|32|64)|float(16|32|64)))"
 
@@ -1350,13 +1351,15 @@ gst_tensor_transform_dimchg (GstTensorTransform * filter,
     GstTensorInfo * in_info, GstTensorInfo * out_info,
     const uint8_t * inptr, uint8_t * outptr)
 {
-  uint32_t *fromDim = in_info->dimension;
-  uint32_t *toDim = out_info->dimension;
-  unsigned int from = filter->data_dimchg.from;
-  unsigned int to = filter->data_dimchg.to;
-  unsigned int i, j, k;
-  unsigned int loopLimit = 1;
-  gsize loopBlockSize, copyblocksize, copyblocklimit;
+  const uint32_t *dim = in_info->dimension;
+  const guint from = filter->data_dimchg.from;
+  const guint to = filter->data_dimchg.to;
+  const guint first = MIN (from, to);
+  const guint last = MAX (from, to);
+  const guint split = from < to ? from + 1 : from;
+  gsize block_size = gst_tensor_get_element_size (in_info->type);
+  gsize inner = 1, outer = 1, batches = 1;
+  gsize i, j, k;
 
   if (from == to) {
     /** Useless memcpy. Do not call this or @todo do "IP" operation */
@@ -1366,67 +1369,35 @@ gst_tensor_transform_dimchg (GstTensorTransform * filter,
     return GST_FLOW_OK;
   }
 
-  g_assert (from < NNS_TENSOR_RANK_LIMIT);
-  g_assert (to < NNS_TENSOR_RANK_LIMIT);
-  g_assert (fromDim[from] == toDim[to]);
+  g_assert (last < NNS_TENSOR_RANK_LIMIT);
+  g_assert (dim[from] == out_info->dimension[to]);
 
-  loopBlockSize = copyblocksize = gst_tensor_get_element_size (in_info->type);
-  copyblocklimit = 1;
+  if (dim[last] == 0) {
+    GST_ERROR_OBJECT (filter, "Cannot move dimension %u to %u: "
+        "dimension %u is missing.", from, to, last);
+    return GST_FLOW_ERROR;
+  }
 
-  if (from < to) {
-    /**
-     * Smaller-loop-ed a to larger-loop-ed b
-     * E.g., [N][H][W][c] (c:W:H:N) --> [N][c][H][W] (W:H:c:N)
-     *
-     * @todo CRITICAL-TODO: Optimize the performance!
-     */
-    for (i = NNS_TENSOR_RANK_LIMIT - 1; i > to; i--) {
-      if (toDim[i] == 0)
-        continue;
-      loopLimit *= toDim[i];
-    }
+  /* Swap two adjacent axis groups, copying the lower axes as one block. */
+  /* The moved axis is the inner group for 0:2 and the outer for 2:0. */
+  /* Each combination of higher axes is an independent batch. */
+  for (i = 0; i < first; i++)
+    block_size *= dim[i];
+  for (; i < split; i++)
+    inner *= dim[i];
+  for (; i <= last; i++)
+    outer *= dim[i];
+  for (; i < NNS_TENSOR_RANK_LIMIT && dim[i] != 0; i++)
+    batches *= dim[i];
 
-    for (i = 0; i < to; i++) {
-      if (toDim[i] == 0)
-        break;
-      loopBlockSize *= toDim[i];
-    }
-
-    for (i = 0; i < from; i++) {
-      if (fromDim[i] == 0)
-        break;
-      copyblocksize *= fromDim[i];
-    }
-    /* the dims below 'from' are already counted in copyblocksize */
-    for (i = from; i < to; i++) {
-      if (toDim[i] == 0)
-        break;
-      copyblocklimit *= toDim[i];
-    }
-
-    for (i = 0; i < loopLimit; i++) {
-      /* [i1][i2][...][iN][b][...] i = i1 x i2 x ... x iN */
-      uint8_t *destptr = outptr + loopBlockSize * toDim[to] * i;
-      const uint8_t *srcptr = inptr + loopBlockSize * toDim[to] * i;
-
-      for (j = 0; j < toDim[to]; j++) {
-        uint8_t *j_destptr = destptr + loopBlockSize * j;
-        for (k = 0; k < copyblocklimit; k++) {
-          nns_memcpy (j_destptr + copyblocksize * k,
-              srcptr + k * copyblocksize * toDim[to] + j * copyblocksize,
-              copyblocksize);
-        }
+  for (i = 0; i < batches; i++) {
+    for (j = 0; j < inner; j++) {
+      for (k = 0; k < outer; k++) {
+        nns_memcpy (outptr, inptr + (k * inner + j) * block_size, block_size);
+        outptr += block_size;
       }
     }
-  } else {
-    /**
-     * Larger-loop-ed a to smaller-loop-ed b
-     * E.g., [N][c][H][W] (W:H:c:N) --> [N][H][W][c] (c:W:H:N)
-     * @todo NYI
-     */
-    ml_loge
-        ("tensor-transform/dimchg operation is not permitted if from >= to.\n");
-    return GST_FLOW_ERROR;
+    inptr += inner * outer * block_size;
   }
 
   return GST_FLOW_OK;
@@ -1541,6 +1512,20 @@ gst_tensor_transform_arithmetic (GstTensorTransform * filter,
       !gst_tensor_transform_check_per_channel (filter, in_info))
     return GST_FLOW_ERROR;
 
+  /**
+   * Convert from the parsed value once per tensor. Converting in place
+   * would let an integer tensor truncate operands for later tensors.
+   */
+  for (walk = filter->operators; walk; walk = g_slist_next (walk)) {
+    op_s = walk->data;
+    if (op_s->op == GTT_OP_TYPECAST)
+      continue;
+
+    op_s->operand = op_s->value;
+    if (!gst_tensor_data_typecast (&op_s->operand, out_info->type))
+      return GST_FLOW_ERROR;
+  }
+
 #ifdef HAVE_ORC
   if (filter->acceleration) {
     walk = filter->operators;
@@ -1554,10 +1539,8 @@ gst_tensor_transform_arithmetic (GstTensorTransform * filter,
       while (walk) {
         op_s = (tensor_transform_operator_s *) walk->data;
 
-        if (op_s->op != GTT_OP_TYPECAST) {
-          gst_tensor_data_typecast (&op_s->value, out_info->type);
-          orc_operator (outptr, num, &op_s->value, op_s->op);
-        }
+        if (op_s->op != GTT_OP_TYPECAST)
+          orc_operator (outptr, num, &op_s->operand, op_s->op);
 
         walk = g_slist_next (walk);
       }
@@ -1580,15 +1563,13 @@ gst_tensor_transform_arithmetic (GstTensorTransform * filter,
         }
 
         if (op_s->applying_ch == -1) {
-          gst_tensor_data_typecast (&op_s->value, out_info->type);
-          orc_operator (outptr, num, &op_s->value, op_s->op);
+          orc_operator (outptr, num, &op_s->operand, op_s->op);
         } else {
           for (i = 0; i < num / ch_offset; ++i) {
             tmp_outptr =
                 outptr + (ch_size * op_s->applying_ch +
                 ch_offset * i) * typesize;
-            gst_tensor_data_typecast (&op_s->value, out_info->type);
-            orc_operator (tmp_outptr, ch_size, &op_s->value, op_s->op);
+            orc_operator (tmp_outptr, ch_size, &op_s->operand, op_s->op);
           }
         }
         walk = g_slist_next (walk);
@@ -1635,11 +1616,9 @@ gst_tensor_transform_arithmetic (GstTensorTransform * filter,
               case GTT_OP_MUL:
               case GTT_OP_DIV:
               {
-                gst_tensor_data_typecast (&op_s->value, value.type);
-
                 if (op_s->applying_ch == (int) ch || op_s->applying_ch == -1) {
                   gst_tensor_transform_do_operator (filter, &value,
-                      &op_s->value, op_s->op);
+                      &op_s->operand, op_s->op);
                 }
                 break;
               }
@@ -1680,8 +1659,7 @@ gst_tensor_transform_arithmetic (GstTensorTransform * filter,
         case GTT_OP_ADD:
         case GTT_OP_MUL:
         case GTT_OP_DIV:
-          gst_tensor_data_typecast (&op_s->value, value.type);
-          gst_tensor_transform_do_operator (filter, &value, &op_s->value,
+          gst_tensor_transform_do_operator (filter, &value, &op_s->operand,
               op_s->op);
           break;
         default:
@@ -2420,6 +2398,21 @@ done:
 }
 
 /**
+ * @brief Minimum rank after padding a nonempty tensor.
+ */
+static guint
+gst_tensor_transform_padded_rank (GstTensorTransform *filter)
+{
+  if (filter->data_padding.pad[PADDING_FRONT] ||
+      filter->data_padding.pad[PADDING_BACK])
+    return 3;
+  if (filter->data_padding.pad[PADDING_TOP] ||
+      filter->data_padding.pad[PADDING_BOTTOM])
+    return 2;
+  return 1;
+}
+
+/**
  * @brief Dimension conversion calculation
  * @param[in] filter "this" pointer
  * @param[in] direction GST_PAD_SINK if input->output conv
@@ -2536,14 +2529,7 @@ gst_tensor_transform_convert_dimension (GstTensorTransform * filter,
     case GTT_PADDING:
       if (direction == GST_PAD_SINK) {
         guint64 dim[NNS_TENSOR_PADDING_RANK_LIMIT];
-        guint padded_rank = 0;
-
-        if (filter->data_padding.pad[PADDING_FRONT] +
-            filter->data_padding.pad[PADDING_BACK] > 0)
-          padded_rank = 3;
-        else if (filter->data_padding.pad[PADDING_TOP] +
-            filter->data_padding.pad[PADDING_BOTTOM] > 0)
-          padded_rank = 2;
+        guint padded_rank = gst_tensor_transform_padded_rank (filter);
 
         for (i = 0; i < NNS_TENSOR_PADDING_RANK_LIMIT; i++) {
           dim[i] = in_info->dimension[i];
@@ -2568,6 +2554,17 @@ gst_tensor_transform_convert_dimension (GstTensorTransform * filter,
 
         for (i = 0; i < NNS_TENSOR_PADDING_RANK_LIMIT; i++)
           out_info->dimension[i] = (guint) dim[i];
+      } else if (in_info->dimension[0] != 0) {
+        /* Remove padding from the downstream shape, not from open caps. */
+        for (i = 0; i < NNS_TENSOR_PADDING_RANK_LIMIT; i++) {
+          guint pad = filter->data_padding.pad[2 * i] +
+              filter->data_padding.pad[2 * i + 1];
+
+          if (pad > 0 && in_info->dimension[i] <= pad)
+            return FALSE;
+
+          out_info->dimension[i] = in_info->dimension[i] - pad;
+        }
       }
       break;
     default:
@@ -2591,6 +2588,42 @@ gst_tensor_transform_convert_dimension (GstTensorTransform * filter,
 #endif
 
   return TRUE;
+}
+
+/**
+ * @brief Also advertise inputs whose trailing unit axes padding supplied.
+ * @note The caller has already serialized the full shape and frees config
+ *       after this call. Only shorten the temporary reverse-query result.
+ */
+static GstCaps *
+gst_tensor_transform_short_padding_caps (GstTensorTransform *filter,
+    GstPad *pad, GstTensorsConfig *config, GstCaps *caps)
+{
+  guint rank, i;
+
+  for (rank = gst_tensor_transform_padded_rank (filter); rank > 1; rank--) {
+    gboolean shortened = FALSE;
+    GstCaps *alt;
+
+    for (i = 0; i < config->info.num_tensors; i++) {
+      GstTensorInfo *info = gst_tensors_info_get_nth_info (&config->info, i);
+
+      if (gst_tensor_transform_is_applied (filter, i) &&
+          info->dimension[rank] == 0 && info->dimension[rank - 1] == 1) {
+        info->dimension[rank - 1] = 0;
+        shortened = TRUE;
+      }
+    }
+
+    if (!shortened)
+      break;
+
+    alt = gst_tensor_pad_possible_caps_from_config (pad, config);
+    if (alt)
+      caps = gst_caps_merge (caps, alt);
+  }
+
+  return caps;
 }
 
 /**
@@ -2637,6 +2670,7 @@ gst_tensor_transform_transform_caps (GstBaseTransform * trans,
     GstTensorsConfig in_config, out_config;
     GstTensorInfo *in_info, *out_info;
     GstCaps *out_caps;
+    gboolean possible = TRUE;
 
     structure = gst_caps_get_structure (caps, i);
     gst_tensors_config_from_structure (&in_config, structure);
@@ -2651,12 +2685,22 @@ gst_tensor_transform_transform_caps (GstBaseTransform * trans,
           in_info = gst_tensors_info_get_nth_info (&in_config.info, j);
           out_info = gst_tensors_info_get_nth_info (&out_config.info, j);
 
-          gst_tensor_transform_convert_dimension (filter, direction,
-              j, in_info, out_info);
+          if (!gst_tensor_transform_convert_dimension (filter, direction,
+                  j, in_info, out_info) && direction == GST_PAD_SRC) {
+            possible = FALSE;
+            break;
+          }
         }
       }
 
-      out_caps = gst_tensor_pad_possible_caps_from_config (pad, &out_config);
+      out_caps = possible ?
+          gst_tensor_pad_possible_caps_from_config (pad, &out_config) : NULL;
+
+      if (out_caps && direction == GST_PAD_SRC && filter->loaded &&
+          filter->mode == GTT_PADDING &&
+          gst_tensors_config_is_static (&out_config))
+        out_caps = gst_tensor_transform_short_padding_caps (filter, pad,
+            &out_config, out_caps);
     }
 
     if (out_caps) {
