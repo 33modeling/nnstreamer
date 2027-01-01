@@ -2435,6 +2435,153 @@ TEST (testTensorTransform, paddingChangeFlexibleOutput)
 }
 
 /**
+ * @brief Query the unpadded input from a fixed output, and reject the
+ *        already padded dimension as an input.
+ */
+TEST (testTensorTransform, paddingReverseCaps_n)
+{
+  GstHarness *h = gst_harness_new ("tensor_transform");
+  ASSERT_NE (h, nullptr);
+  g_object_set (h->element, "mode", GTT_PADDING, "option", "left:1,right:2", NULL);
+  gst_harness_set_sink_caps_str (h, "other/tensor,type=uint8,dimension=(string)6:2,framerate=0/1");
+
+  GstCaps *caps = gst_pad_peer_query_caps (h->srcpad, NULL);
+  ASSERT_NE (caps, nullptr);
+  GstCaps *input = gst_caps_from_string ("other/tensor,dimension=(string)3:2");
+  GstCaps *output = gst_caps_from_string ("other/tensor,dimension=(string)6:2");
+  EXPECT_TRUE (gst_caps_can_intersect (caps, input));
+  EXPECT_FALSE (gst_caps_can_intersect (caps, output));
+  gst_caps_unref (input);
+  gst_caps_unref (output);
+  gst_caps_unref (caps);
+  gst_harness_teardown (h);
+}
+
+/**
+ * @brief Discard impossible output sizes without losing the other choices.
+ */
+TEST (testTensorTransform, paddingReverseTooSmall_n)
+{
+  GstHarness *h = gst_harness_new ("tensor_transform");
+  ASSERT_NE (h, nullptr);
+  g_object_set (h->element, "mode", GTT_PADDING, "option", "top:2,bottom:1", NULL);
+  gst_harness_set_sink_caps_str (h,
+      "other/tensor,type=uint8,dimension=(string)4:3,framerate=0/1;"
+      "other/tensor,type=uint8,dimension=(string)4:2,framerate=0/1;"
+      "other/tensor,type=uint8,dimension=(string)4:8,framerate=0/1");
+
+  GstCaps *caps = gst_pad_peer_query_caps (h->srcpad, NULL);
+  ASSERT_NE (caps, nullptr);
+  GstCaps *valid = gst_caps_from_string ("other/tensor,dimension=(string)4:5");
+  GstCaps *invalid = gst_caps_from_string (
+      "other/tensor,dimension=(string)4:3;other/tensor,dimension=(string)4:2");
+  EXPECT_TRUE (gst_caps_can_intersect (caps, valid));
+  EXPECT_FALSE (gst_caps_can_intersect (caps, invalid));
+  gst_caps_unref (valid);
+  gst_caps_unref (invalid);
+  gst_caps_unref (caps);
+  gst_harness_teardown (h);
+}
+
+/**
+ * @brief Reverse NHWC padding on only the selected tensor.
+ */
+TEST (testTensorTransform, paddingReverseApply)
+{
+  GstHarness *h = gst_harness_new ("tensor_transform");
+  ASSERT_NE (h, nullptr);
+  g_object_set (h->element, "mode", GTT_PADDING, "option",
+      "left:1,top:2,front:3,layout:NHWC", "apply", "1", NULL);
+  gst_harness_set_sink_caps_str (h,
+      "other/tensors,format=static,num_tensors=2,"
+      "types=(string)\"uint8,uint8\",dimensions=(string)\"2:3:4,8:8:8\",framerate=0/1");
+
+  GstCaps *caps = gst_pad_peer_query_caps (h->srcpad, NULL);
+  ASSERT_NE (caps, nullptr);
+  GstCaps *input = gst_caps_from_string (
+      "other/tensors,format=static,dimensions=(string)\"2:3:4,5:6:7\"");
+  EXPECT_TRUE (gst_caps_can_intersect (caps, input));
+  gst_caps_unref (input);
+  gst_caps_unref (caps);
+  gst_harness_teardown (h);
+}
+
+/**
+ * @brief Keep both spellings of an axis introduced by front padding.
+ */
+TEST (testTensorTransform, paddingReverseRank2)
+{
+  GstHarness *h = gst_harness_new ("tensor_transform");
+  ASSERT_NE (h, nullptr);
+  g_object_set (h->element, "mode", GTT_PADDING, "option", "front:1", NULL);
+  gst_harness_set_sink_caps_str (
+      h, "other/tensor,type=uint8,dimension=(string)4:3:2,framerate=0/1");
+
+  GstCaps *caps = gst_pad_peer_query_caps (h->srcpad, NULL);
+  ASSERT_NE (caps, nullptr);
+  for (const gchar *shape : { "4:3", "4:3:1", "4:3:1:1" }) {
+    GstCaps *input = gst_caps_new_simple (
+        "other/tensor", "dimension", G_TYPE_STRING, shape, NULL);
+    EXPECT_TRUE (gst_caps_can_intersect (caps, input)) << shape;
+    gst_caps_unref (input);
+  }
+  gst_caps_unref (caps);
+  gst_harness_teardown (h);
+}
+
+/**
+ * @brief A missing height may be one, but never drop a non-unit height.
+ */
+TEST (testTensorTransform, paddingReverseMissingHeight_n)
+{
+  GstHarness *h = gst_harness_new ("tensor_transform");
+  ASSERT_NE (h, nullptr);
+  g_object_set (h->element, "mode", GTT_PADDING, "option", "top:1", NULL);
+  gst_harness_set_sink_caps_str (h,
+      "other/tensor,type=uint8,dimension=(string)6:2,framerate=0/1;"
+      "other/tensor,type=uint8,dimension=(string)7:3,framerate=0/1");
+
+  GstCaps *caps = gst_pad_peer_query_caps (h->srcpad, NULL);
+  ASSERT_NE (caps, nullptr);
+  GstCaps *valid = gst_caps_from_string ("other/tensor,dimension=(string)6");
+  GstCaps *invalid = gst_caps_from_string ("other/tensor,dimension=(string)7");
+  EXPECT_TRUE (gst_caps_can_intersect (caps, valid));
+  EXPECT_FALSE (gst_caps_can_intersect (caps, invalid));
+  gst_caps_unref (valid);
+  gst_caps_unref (invalid);
+  gst_caps_unref (caps);
+  gst_harness_teardown (h);
+}
+
+/**
+ * @brief Do not shorten an unselected tensor alongside the one being padded.
+ */
+TEST (testTensorTransform, paddingReverseSelectedRank_n)
+{
+  GstHarness *h = gst_harness_new ("tensor_transform");
+  ASSERT_NE (h, nullptr);
+  g_object_set (h->element, "mode", GTT_PADDING, "option", "front:1", "apply", "1", NULL);
+  gst_harness_set_sink_caps_str (h,
+      "other/tensors,format=static,num_tensors=2,"
+      "types=(string)\"uint8,uint8\",dimensions=(string)\"5:2:1,6:1:2\",framerate=0/1");
+
+  GstCaps *caps = gst_pad_peer_query_caps (h->srcpad, NULL);
+  ASSERT_NE (caps, nullptr);
+  for (const gchar *shape : { "5:2:1,6:1:1", "5:2:1,6:1", "5:2:1,6" }) {
+    GstCaps *input = gst_caps_new_simple ("other/tensors", "format",
+        G_TYPE_STRING, "static", "dimensions", G_TYPE_STRING, shape, NULL);
+    EXPECT_TRUE (gst_caps_can_intersect (caps, input)) << shape;
+    gst_caps_unref (input);
+  }
+  GstCaps *invalid = gst_caps_from_string (
+      "other/tensors,format=static,dimensions=(string)\"5:2,6\"");
+  EXPECT_FALSE (gst_caps_can_intersect (caps, invalid));
+  gst_caps_unref (invalid);
+  gst_caps_unref (caps);
+  gst_harness_teardown (h);
+}
+
+/**
  * @brief Pad a static uint8 input filled by _new_uint8_sequence() (#4960 G7).
  * @param dimension the input dimension string
  * @param option the padding option
@@ -6141,6 +6288,56 @@ TEST (testTensorTransform, arithmeticPerChannelAccel)
 }
 
 /**
+ * @brief An operator needs a comma even after an exponent or a channel index.
+ */
+TEST (testTensorTransform, arithmeticMissingComma_n)
+{
+  const gchar *options[] = {
+    "add:1mul:2",
+    "mul:1e-2div:3",
+    "per-channel:true@0,add:1@0mul:2@1",
+  };
+
+  for (const gchar *option : options) {
+    GstHarness *h = gst_harness_new ("tensor_transform");
+    gchar *str = NULL;
+
+    ASSERT_NE (h, nullptr);
+    g_object_set (h->element, "mode", GTT_ARITHMETIC, "option", option, NULL);
+    g_object_get (h->element, "option", &str, NULL);
+    EXPECT_EQ (str, nullptr) << option;
+    g_free (str);
+    gst_harness_teardown (h);
+  }
+}
+
+/**
+ * @brief A malformed replacement must keep both operators of the previous option.
+ */
+TEST (testTensorTransform, arithmeticMissingCommaUpdate_n)
+{
+  GstHarness *h = _new_transform_static_harness (
+      GTT_ARITHMETIC, "add:2,mul:3", FALSE, _NNS_UINT8, "1", FALSE);
+  gchar *str = NULL;
+  GstBuffer *out;
+  guint8 result = 0;
+
+  ASSERT_NE (h, nullptr);
+  g_object_set (h->element, "option", "add:4mul:2", NULL);
+  g_object_get (h->element, "option", &str, NULL);
+  EXPECT_STREQ (str, "add:2,mul:3");
+  g_free (str);
+
+  ASSERT_EQ (_push_tensor_of_size (h, 1), GST_FLOW_OK);
+  out = gst_harness_pull (h);
+  ASSERT_NE (out, nullptr);
+  EXPECT_EQ (gst_buffer_extract (out, 0, &result, 1), 1U);
+  EXPECT_EQ (result, 9U); /* (1 + 2) * 3 */
+  gst_buffer_unref (out);
+  gst_harness_teardown (h);
+}
+
+/**
  * @brief Configure tensor_transform for the per-channel arithmetic tests.
  */
 static GstHarness *
@@ -6319,6 +6516,85 @@ TEST (testTensorTransform, arithmeticPerChannelIndexOverflow_n)
   EXPECT_EQ (gst_harness_buffers_received (h), 0U);
 
   gst_harness_teardown (h);
+}
+
+/**
+ * @brief A uint8 tensor must not truncate the operands for the next float tensor.
+ */
+static void
+_check_mixed_operands (const gchar *option, gboolean acceleration, const float *expected)
+{
+  GstHarness *h = gst_harness_new ("tensor_transform");
+  GstTensorsConfig config;
+  const float floats[] = { 2, 4, 6, 8 };
+  const guint8 bytes[] = { 2, 4, 6, 8 };
+
+  ASSERT_NE (h, nullptr);
+  g_object_set (h->element, "mode", GTT_ARITHMETIC, "option", option,
+      "acceleration", acceleration, NULL);
+
+  gst_tensors_config_init (&config);
+  config.info.num_tensors = 2;
+  config.rate_n = 0;
+  config.rate_d = 1;
+  for (guint i = 0; i < 2; ++i) {
+    GstTensorInfo *info = gst_tensors_info_get_nth_info (&config.info, i);
+    info->type = i == 0 ? _NNS_FLOAT32 : _NNS_UINT8;
+    gst_tensor_parse_dimension ("2:2", info->dimension);
+  }
+  gst_harness_set_src_caps (h, gst_tensors_caps_from_config (&config));
+  gst_tensors_config_free (&config);
+
+  /* The integer tensor in the first buffer precedes the next float tensor. */
+  for (guint frame = 0; frame < 2; ++frame) {
+    GstBuffer *a = gst_buffer_new_allocate (NULL, sizeof (floats), NULL);
+    GstBuffer *b = gst_buffer_new_allocate (NULL, sizeof (bytes), NULL);
+    float result[4] = {};
+    guint8 integers[4] = {};
+
+    gst_buffer_fill (a, 0, floats, sizeof (floats));
+    gst_buffer_fill (b, 0, bytes, sizeof (bytes));
+    ASSERT_EQ (gst_harness_push (h, gst_buffer_append (a, b)), GST_FLOW_OK);
+    GstBuffer *out = gst_harness_try_pull (h);
+    ASSERT_NE (out, nullptr);
+    EXPECT_EQ (gst_buffer_extract (out, 0, result, sizeof (result)), sizeof (result));
+    EXPECT_EQ (gst_buffer_extract (out, sizeof (result), integers, sizeof (integers)),
+        sizeof (integers));
+    for (guint i = 0; i < 4; ++i) {
+      EXPECT_FLOAT_EQ (result[i], expected[i]);
+      EXPECT_EQ (integers[i], bytes[i]);
+    }
+    gst_buffer_unref (out);
+  }
+  gst_harness_teardown (h);
+}
+
+/**
+ * @brief Preserve fractional arithmetic operands across mixed tensor buffers.
+ */
+TEST (testTensorTransform, arithmeticMixedOperands)
+{
+  const float expected[] = { 3.75, 6.75, 9.75, 12.75 };
+  const gchar *option = "add:0.5,mul:1.5";
+
+  _check_mixed_operands (option, FALSE, expected);
+#ifdef HAVE_ORC
+  _check_mixed_operands (option, TRUE, expected);
+#endif
+}
+
+/**
+ * @brief Check both global and channel-specific operands in per-channel mode.
+ */
+TEST (testTensorTransform, perChannelMixedOperands)
+{
+  const float expected[] = { 2.5, 6.75, 6.5, 12.75 };
+  const gchar *option = "per-channel:true@0,add:0.5,mul:1.5@1";
+
+  _check_mixed_operands (option, FALSE, expected);
+#ifdef HAVE_ORC
+  _check_mixed_operands (option, TRUE, expected);
+#endif
 }
 
 /**
